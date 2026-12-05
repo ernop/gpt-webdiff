@@ -267,10 +267,13 @@ on tpbeta. Live and verified on tpbeta (`test-email` delivered 2026-11-20;
 legacy SMTP `login_email`/`password` keys removed from tpbeta `config.json`).
 
 To finish:
-1. Push the uncommitted `gptcron.py` edits; on tpbeta switch the app checkout to
-   `master`, pull; set tpbeta `config.json` `default_model` = `claude-fable-5`.
-2. Rename ugly jobs: `sffilm-calendar` → `sf-film-screenings`,
-   `smuhsd-performing-arts` → `san-mateo-hs-theater` (re-baselines).
+1. Done (2026-12-04): tpbeta is on `master` with `default_model = claude-fable-5`,
+   plus per-job error retry backoff and 24h error-email cooldown (fixing the
+   retired `claude-sonnet-4-5` outage and 15-min alert spam). `smuhsd-performing-arts`
+   was removed on 2026-12-04 because `www.smuhsd.org` enabled a Cloudflare
+   managed challenge (HTTP 403).
+2. Rename ugly jobs: `sffilm-calendar` → `sf-film-screenings` (re-baselines);
+   optionally add `https://www.smhsdrama.org/` as `san-mateo-hs-theater`.
 3. Add an **events** job kind (vs **news**): event pages get an extraction prompt
    — pull *new* showings from the diff, email as a list, format
    `title · date · time-of-day · place · city`, only venues **≤ 1.5 hr drive of

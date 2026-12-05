@@ -7,6 +7,8 @@ from email import message_from_bytes
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import requests
+
 import gmail_sender
 import gptcron
 
@@ -479,10 +481,125 @@ class CronAndCliTests(GptCronTestCase):
 
         with patch.object(gptcron, "parse_cron_file", return_value=jobs), \
                 patch.object(gptcron, "get_last_file", return_value=(None, None)), \
-                patch.object(gptcron, "run_job", side_effect=[ValueError("bad JSON"), True]) as run_job:
+                patch.object(gptcron, "run_job", side_effect=[ValueError("bad JSON"), True]) as run_job, \
+                patch.object(gptcron, "send_batch_error_email") as send_batch_error_email:
             gptcron.run_cron_checks(force=True)
 
         self.assertEqual(run_job.call_count, 2)
+        send_batch_error_email.assert_called_once()
+        errors = send_batch_error_email.call_args.args[0]
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(errors[0]["job_name"], "bad")
+        self.assertEqual(errors[0]["status_code"], "ERR")
+        self.assertIn("ValueError: bad JSON", errors[0]["error_type"])
+
+    def test_permanent_http_error_backs_off_and_throttles_alert_emails(self):
+        jobs = [{"frequency": "daily", "name": "blocked", "url": "https://blocked.example", "date_added": "0"}]
+        response = Mock(status_code=403)
+        http_err = requests.exceptions.HTTPError("403 Forbidden", response=response)
+
+        t0 = 2_000_000.0
+        with patch.object(gptcron, "parse_cron_file", return_value=jobs), \
+                patch.object(gptcron, "get_last_file", return_value=(None, None)), \
+                patch.object(gptcron, "run_job", side_effect=http_err) as run_job, \
+                patch.object(gptcron, "send_batch_error_email") as send_batch_error_email, \
+                patch.object(gptcron.time, "time", return_value=t0):
+            gptcron.run_cron_checks()
+
+        self.assertEqual(run_job.call_count, 1)
+        send_batch_error_email.assert_called_once()
+        meta = gptcron.load_metadata()["blocked"]
+        self.assertEqual(meta["last_error_at"], t0)
+        self.assertEqual(meta["last_error_notified_at"], t0)
+        self.assertEqual(meta["last_error_kind"], "permanent_http")
+
+        # 15 minutes later: skipped due to 24h backoff, no duplicate email.
+        t1 = t0 + 900.0
+        with patch.object(gptcron, "parse_cron_file", return_value=jobs), \
+                patch.object(gptcron, "get_last_file", return_value=(None, None)), \
+                patch.object(gptcron, "run_job", side_effect=http_err) as run_job, \
+                patch.object(gptcron, "send_batch_error_email") as send_batch_error_email, \
+                patch.object(gptcron.time, "time", return_value=t1):
+            gptcron.run_cron_checks()
+
+        run_job.assert_not_called()
+        send_batch_error_email.assert_not_called()
+
+        # Forced run within 24h executes the check, but still throttles duplicate alert emails.
+        with patch.object(gptcron, "parse_cron_file", return_value=jobs), \
+                patch.object(gptcron, "get_last_file", return_value=(None, None)), \
+                patch.object(gptcron, "run_job", side_effect=http_err) as run_job, \
+                patch.object(gptcron, "send_batch_error_email") as send_batch_error_email, \
+                patch.object(gptcron.time, "time", return_value=t1):
+            gptcron.run_cron_checks(force=True)
+
+        self.assertEqual(run_job.call_count, 1)
+        send_batch_error_email.assert_not_called()
+        self.assertEqual(gptcron.load_metadata()["blocked"]["last_error_notified_at"], t0)
+
+        # After 24h from last_error_notified_at, forced or due retry alerts again.
+        t2 = t0 + gptcron.ERROR_EMAIL_COOLDOWN_SECONDS
+        with patch.object(gptcron, "parse_cron_file", return_value=jobs), \
+                patch.object(gptcron, "get_last_file", return_value=(None, None)), \
+                patch.object(gptcron, "run_job", side_effect=http_err) as run_job, \
+                patch.object(gptcron, "send_batch_error_email") as send_batch_error_email, \
+                patch.object(gptcron.time, "time", return_value=t2):
+            gptcron.run_cron_checks(force=True)
+
+        self.assertEqual(run_job.call_count, 1)
+        send_batch_error_email.assert_called_once()
+        self.assertEqual(gptcron.load_metadata()["blocked"]["last_error_notified_at"], t2)
+
+    def test_unexpected_error_backs_off_preserves_baseline_and_clears_on_recovery(self):
+        jobs = [{"frequency": "daily", "name": "site", "url": "https://example.com", "date_added": "0"}]
+        baseline = "data/site/site-20260101-00-00-00.html"
+        gptcron.save_metadata({"site": {"last_emailed_version": baseline}})
+
+        t0 = 2_000_000.0
+        with patch.object(gptcron, "parse_cron_file", return_value=jobs), \
+                patch.object(gptcron, "get_last_file", return_value=(baseline, t0 - 90000.0)), \
+                patch.object(gptcron, "run_job", side_effect=RuntimeError("model retired")) as run_job, \
+                patch.object(gptcron, "send_batch_error_email") as send_batch_error_email, \
+                patch.object(gptcron.time, "time", return_value=t0):
+            gptcron.run_cron_checks()
+
+        self.assertEqual(run_job.call_count, 1)
+        send_batch_error_email.assert_called_once()
+        meta = gptcron.load_metadata()["site"]
+        self.assertEqual(meta["last_emailed_version"], baseline)
+        self.assertEqual(meta["last_error_kind"], "unexpected")
+        self.assertEqual(meta["last_error_at"], t0)
+
+        # Within 1h backoff, job is skipped.
+        with patch.object(gptcron, "parse_cron_file", return_value=jobs), \
+                patch.object(gptcron, "get_last_file", return_value=(baseline, t0 - 90000.0)), \
+                patch.object(gptcron, "run_job") as run_job, \
+                patch.object(gptcron, "send_batch_error_email") as send_batch_error_email, \
+                patch.object(gptcron.time, "time", return_value=t0 + 1800.0):
+            gptcron.run_cron_checks()
+
+        run_job.assert_not_called()
+        send_batch_error_email.assert_not_called()
+
+        # Recovery clears error fields while preserving last_emailed_version.
+        with patch.object(gptcron, "parse_cron_file", return_value=jobs), \
+                patch.object(gptcron, "get_last_file", return_value=(baseline, t0 - 90000.0)), \
+                patch.object(gptcron, "run_job", return_value=False) as run_job, \
+                patch.object(gptcron, "send_batch_error_email") as send_batch_error_email, \
+                patch.object(gptcron.time, "time", return_value=t0 + 3600.0):
+            gptcron.run_cron_checks(force=True)
+
+        self.assertEqual(run_job.call_count, 1)
+        send_batch_error_email.assert_not_called()
+        self.assertEqual(gptcron.load_metadata()["site"], {"last_emailed_version": baseline})
+
+    def test_is_permanent_http_error_excludes_5xx_and_429(self):
+        for code in (403, 404, 410):
+            with self.subTest(code=code):
+                self.assertTrue(gptcron.is_permanent_http_error(code))
+        for code in (408, 429, 500, 502, 503):
+            with self.subTest(code=code):
+                self.assertFalse(gptcron.is_permanent_http_error(code))
 
     def test_cron_continues_after_email_failure(self):
         jobs = [

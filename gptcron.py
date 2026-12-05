@@ -33,12 +33,16 @@ os.chdir(script_dir)
 API_KEY_FILE = 'apikey.txt'
 CONFIG_FILE = 'config.json'
 MIN_SCORE = 7
+PERMANENT_ERROR_RETRY_SECONDS = 86400
+UNEXPECTED_ERROR_RETRY_SECONDS = 3600
+ERROR_EMAIL_COOLDOWN_SECONDS = 86400
+JOB_ERROR_KEYS = ("last_error_at", "last_error_kind", "last_error_message", "last_error_notified_at")
 CRON_LOCK_FILE = '.gptcron.lock'
 
 VALID_FREQUENCIES = ['minutely', 'hourly', 'daily', 'weekly', 'monthly']
 
 # Model configuration - defaults can be overridden in config.json
-DEFAULT_MODEL = "claude-sonnet-4-5"
+DEFAULT_MODEL = "claude-fable-5"
 FALLBACK_MODEL = "gpt-4o"
 MODEL = DEFAULT_MODEL  # Legacy variable for backward compatibility
 
@@ -327,6 +331,41 @@ def load_metadata():
 
 def save_metadata(metadata):
     atomic_write_text('job_metadata.json', json.dumps(metadata))
+
+
+def record_job_error(name, kind, message, timestamp):
+    metadata = load_metadata()
+    existing = metadata.get(name)
+    entry = dict(existing) if isinstance(existing, dict) else {}
+    entry["last_error_at"] = timestamp
+    entry["last_error_kind"] = kind
+    entry["last_error_message"] = message
+    metadata[name] = entry
+    save_metadata(metadata)
+
+
+def mark_job_errors_notified(job_names, timestamp):
+    if not job_names:
+        return
+    metadata = load_metadata()
+    for name in job_names:
+        existing = metadata.get(name)
+        entry = dict(existing) if isinstance(existing, dict) else {}
+        entry["last_error_notified_at"] = timestamp
+        metadata[name] = entry
+    save_metadata(metadata)
+
+
+def clear_job_error(name):
+    metadata = load_metadata()
+    entry = metadata.get(name)
+    if not isinstance(entry, dict) or not any(key in entry for key in JOB_ERROR_KEYS):
+        return
+    for key in JOB_ERROR_KEYS:
+        entry.pop(key, None)
+    if not entry:
+        metadata.pop(name, None)
+    save_metadata(metadata)
 
 
 def atomic_write_text(path, content):
@@ -1509,9 +1548,7 @@ def parse_frequency(frequency):
     return {'hourly': 3600, 'daily': 86400, 'weekly': 604800, 'minutely': 60, 'monthly': 2592000}[frequency]
 
 def is_permanent_http_error(status_code):
-    if status_code == 429:
-        return False
-    return 400 <= status_code < 600
+    return 400 <= status_code < 500 and status_code not in (408, 429)
 
 
 def check_cron(force=False):
@@ -1551,11 +1588,19 @@ def run_cron_checks(force=False):
             if last_run_time is None:
                 last_run_time = 0
             next_run_time = last_run_time + parse_frequency(frequency)
+            job_meta = load_metadata().get(name, {})
+            if isinstance(job_meta, dict) and job_meta.get("last_error_at") is not None:
+                if job_meta.get("last_error_kind") == "permanent_http":
+                    retry_cooldown = max(parse_frequency(frequency), PERMANENT_ERROR_RETRY_SECONDS)
+                else:
+                    retry_cooldown = min(parse_frequency(frequency), UNEXPECTED_ERROR_RETRY_SECONDS)
+                next_run_time = max(next_run_time, float(job_meta["last_error_at"]) + retry_cooldown)
             if now < next_run_time and not force:
                 continue
 
             log_message(f"Running job: {name}")
             changes_detected = run_job(name)
+            clear_job_error(name)
             if changes_detected:
                 jobs_with_changes += 1
                 emails_sent += 1
@@ -1569,12 +1614,20 @@ def run_cron_checks(force=False):
             status_code = e.response.status_code if e.response is not None else 0
             if is_permanent_http_error(status_code):
                 error_type = "Page Not Found" if status_code == 404 else f"HTTP {status_code}"
-                accumulated_errors.append({
-                    'job_name': name,
-                    'url': url,
-                    'status_code': status_code,
-                    'error_type': error_type
-                })
+                existing_meta = load_metadata().get(name)
+                last_notified = (
+                    existing_meta.get("last_error_notified_at")
+                    if isinstance(existing_meta, dict)
+                    else None
+                )
+                record_job_error(name, "permanent_http", f"HTTP {status_code}", now)
+                if last_notified is None or (now - float(last_notified)) >= ERROR_EMAIL_COOLDOWN_SECONDS:
+                    accumulated_errors.append({
+                        'job_name': name,
+                        'url': url,
+                        'status_code': status_code,
+                        'error_type': error_type
+                    })
                 log_message(f"Permanent HTTP error for job {name}: {status_code} - {url}")
             else:
                 log_message(f"Temporary HTTP error for job {name}: {status_code} - will retry next run")
@@ -1583,13 +1636,29 @@ def run_cron_checks(force=False):
         except Exception as e:
             log_message(f"Unexpected error for job {name}: {str(e)}")
             log_message(traceback.format_exc())
+            existing_meta = load_metadata().get(name)
+            last_notified = (
+                existing_meta.get("last_error_notified_at")
+                if isinstance(existing_meta, dict)
+                else None
+            )
+            error_summary = f"{type(e).__name__}: {str(e)[:200]}"
+            record_job_error(name, "unexpected", error_summary, now)
+            if last_notified is None or (now - float(last_notified)) >= ERROR_EMAIL_COOLDOWN_SECONDS:
+                accumulated_errors.append({
+                    'job_name': name,
+                    'url': url,
+                    'status_code': 'ERR',
+                    'error_type': error_summary
+                })
 
     log_message(f"Checked cron jobs. Total: {total_jobs}, Changes: {jobs_with_changes}, Emails Sent: {emails_sent}, Emails Failed: {emails_failed}")
 
     if accumulated_errors:
-        log_message(f"Sending batch error notification for {len(accumulated_errors)} permanent error(s)")
+        log_message(f"Sending batch error notification for {len(accumulated_errors)} error(s)")
         try:
             send_batch_error_email(accumulated_errors)
+            mark_job_errors_notified([err['job_name'] for err in accumulated_errors], now)
         except EmailDeliveryError as e:
             log_message(f"Failed to send batch error notification: {str(e)}")
 
@@ -1705,7 +1774,7 @@ def send_batch_error_email(errors):
 
     config = load_config()
     error_count = len(errors)
-    subject = f"Gpt-diff: {error_count} job(s) with permanent errors"
+    subject = f"Gpt-diff: {error_count} job(s) failing"
 
     error_rows = ""
     for err in errors:
@@ -1713,8 +1782,8 @@ def send_batch_error_email(errors):
         <tr>
             <td style="padding: 8px; border: 1px solid #ddd;"><strong>{html.escape(err['job_name'])}</strong></td>
             <td style="padding: 8px; border: 1px solid #ddd;"><a href="{html.escape(err['url'])}">{html.escape(err['url'])}</a></td>
-            <td style="padding: 8px; border: 1px solid #ddd; color: #c0392b;">{err['status_code']}</td>
-            <td style="padding: 8px; border: 1px solid #ddd;">{html.escape(err['error_type'])}</td>
+            <td style="padding: 8px; border: 1px solid #ddd; color: #c0392b;">{html.escape(str(err['status_code']))}</td>
+            <td style="padding: 8px; border: 1px solid #ddd;">{html.escape(str(err['error_type']))}</td>
         </tr>"""
 
     body = f"""
@@ -1729,8 +1798,8 @@ def send_batch_error_email(errors):
         </style>
     </head>
     <body>
-        <h2>⚠️ Permanent Errors Detected in {error_count} Job(s)</h2>
-        <p>The following jobs encountered permanent HTTP errors (site gone, page deleted, etc.) during this cron run:</p>
+        <h2>⚠️ Errors Detected in {error_count} Job(s)</h2>
+        <p>The following jobs encountered errors (HTTP failures or runtime/LLM errors) during this cron run:</p>
 
         <table>
             <tr>
@@ -1743,8 +1812,9 @@ def send_batch_error_email(errors):
         </table>
 
         <div class="note">
-            <strong>Note:</strong> These jobs will continue to fail until the URLs are corrected or the jobs are removed.
-            Consider running <code>python gptcron.py remove &lt;job_name&gt;</code> for defunct pages.
+            <strong>Note:</strong> For defunct or blocked URLs, update <code>.gptcron</code> or run
+            <code>python gptcron.py remove &lt;job_name&gt;</code>. For API or model errors, check
+            <code>config.json</code> and the service logs. Error alerts are throttled to once per 24 hours per job.
         </div>
 
         <p style="color: #7f8c8d; margin-top: 20px;">
