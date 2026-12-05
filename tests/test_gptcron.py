@@ -107,6 +107,48 @@ class ConfigAndProviderTests(GptCronTestCase):
         sent_prompt = client.messages.create.call_args.kwargs["messages"][0]["content"]
         self.assertIn("Respond ONLY with valid JSON", sent_prompt)
 
+    def test_anthropic_provider_skips_thinking_blocks(self):
+        client = Mock()
+        client.messages.create.return_value = SimpleNamespace(
+            content=[
+                SimpleNamespace(type="thinking", thinking="reasoning"),
+                SimpleNamespace(type="text", text='{"ok": true}')
+            ]
+        )
+        anthropic_module = SimpleNamespace(Anthropic=Mock(return_value=client))
+        config = {
+            "default_model": "claude-test",
+            "fallback_model": None,
+            "openai_api_key": None,
+            "anthropic_api_key": "anthropic-key"
+        }
+
+        with patch.object(gptcron, "get_model_config", return_value=config), \
+                patch.object(gptcron, "ANTHROPIC_AVAILABLE", True), \
+                patch.object(gptcron, "anthropic", anthropic_module):
+            result = gptcron.call_llm("prompt", response_format={"type": "json_object"})
+
+        self.assertEqual(result, '{"ok": true}')
+
+    def test_anthropic_provider_fails_when_only_thinking_block_returned(self):
+        client = Mock()
+        client.messages.create.return_value = SimpleNamespace(
+            content=[SimpleNamespace(type="thinking", thinking="reasoning")]
+        )
+        anthropic_module = SimpleNamespace(Anthropic=Mock(return_value=client))
+        config = {
+            "default_model": "claude-test",
+            "fallback_model": None,
+            "openai_api_key": None,
+            "anthropic_api_key": "anthropic-key"
+        }
+
+        with patch.object(gptcron, "get_model_config", return_value=config), \
+                patch.object(gptcron, "ANTHROPIC_AVAILABLE", True), \
+                patch.object(gptcron, "anthropic", anthropic_module):
+            with self.assertRaisesRegex(RuntimeError, "no text content"):
+                gptcron.call_llm("prompt")
+
     def test_provider_failure_propagates_without_fallback(self):
         anthropic_client = Mock()
         anthropic_client.messages.create.side_effect = RuntimeError("provider unavailable")

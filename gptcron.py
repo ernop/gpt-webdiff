@@ -263,7 +263,15 @@ def call_llm(prompt, system_prompt="You are a helpful assistant.", max_tokens=40
             )
             if not response.content:
                 raise RuntimeError("Anthropic returned an empty response")
-            return response.content[0].text
+            text_parts = [
+                block.text
+                for block in response.content
+                if getattr(block, "type", "text") == "text" and isinstance(getattr(block, "text", None), str)
+            ]
+            text = "\n".join(part for part in text_parts if part).strip()
+            if not text:
+                raise RuntimeError("Anthropic returned no text content")
+            return text
         else:
             if not config['openai_api_key']:
                 raise Exception("OpenAI API key not found in config.json or apikey.txt")
@@ -621,7 +629,7 @@ Return your response in this JSON format:
             prompt=prompt,
             system_prompt="You are a helpful assistant that provides detailed, objective analysis of content differences.",
             response_format={"type": "json_object"},
-            max_tokens=4096
+            max_tokens=8192
         )
         response_json, got = attempt_to_deserialize_openai_json(response_text)
 
@@ -845,7 +853,7 @@ def summarize_diff(diff_text, all_text, html_content, url, name):
             "churn near zero. You always return valid JSON."
         ),
         response_format={"type": "json_object"},
-        max_tokens=3500
+        max_tokens=8192
     )
 
     unique_id = f"{datetime.now().strftime('%Y%m%d%H%M%S%f')}_{hashlib.md5(url.encode()).hexdigest()}"
@@ -1031,7 +1039,7 @@ def summarize_page(context_text, url, name, job):
         prompt=prompt,
         system_prompt="You are a helpful assistant which always returns JSON.",
         response_format={"type": "json_object"},
-        max_tokens=3500
+        max_tokens=8192
     )
     unique_id = f"{datetime.now().strftime('%Y%m%d%H%M%S%f')}_{hashlib.md5(url.encode()).hexdigest()}"
     os.makedirs('openai_responses', exist_ok=True)
@@ -1217,7 +1225,7 @@ def gpt_generate_job_names(url, text, exclusions):
         prompt=prompt,
         system_prompt="You are a helpful assistant which always returns JSON.",
         response_format={"type": "json_object"},
-        max_tokens=200
+        max_tokens=1024
     )
     response, got = attempt_to_deserialize_openai_json(res)
     if not got:
