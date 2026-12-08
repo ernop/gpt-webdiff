@@ -750,6 +750,35 @@ class CronAndCliTests(GptCronTestCase):
         )
         send_email.assert_called_once()
 
+    def test_prune_old_artifacts_keeps_emailed_baseline_and_newest_snapshot(self):
+        now = 2_000_000_000.0
+        old_mtime = now - 45 * 86400
+        recent_mtime = now - 5 * 86400
+
+        os.makedirs("openai_responses", exist_ok=True)
+        old_resp = os.path.join("openai_responses", "site_old_summary_okay.json")
+        recent_resp = os.path.join("openai_responses", "site_recent_summary_okay.json")
+        for path, mtime in ((old_resp, old_mtime), (recent_resp, recent_mtime)):
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("{}")
+            os.utime(path, (mtime, mtime))
+
+        baseline = self.write_snapshot("site", "20260701-00-00-00", "<p>baseline</p>")
+        old_middle = self.write_snapshot("site", "20260705-00-00-00", "<p>old middle</p>")
+        newest = self.write_snapshot("site", "20260710-00-00-00", "<p>newest</p>")
+        for path in (baseline, old_middle, newest):
+            os.utime(path, (old_mtime, old_mtime))
+        gptcron.save_metadata({"site": {"last_emailed_version": baseline}})
+
+        removed_resp, removed_snap = gptcron.prune_old_artifacts(keep_days=30, now=now)
+
+        self.assertEqual((removed_resp, removed_snap), (1, 1))
+        self.assertFalse(os.path.exists(old_resp))
+        self.assertTrue(os.path.exists(recent_resp))
+        self.assertTrue(os.path.exists(baseline))
+        self.assertFalse(os.path.exists(old_middle))
+        self.assertTrue(os.path.exists(newest))
+
 
 if __name__ == "__main__":
     unittest.main()

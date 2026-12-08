@@ -210,7 +210,7 @@ python gptcron.py reparse <name>                  # Debug JSON parsing
 |-------|--------|
 | Diff algorithm is text-only | Acknowledged; AI compensates |
 | JS-rendered content not detected | Would need Selenium/Playwright |
-| HTML files accumulate | No auto-cleanup yet |
+| HTML & LLM response growth | Fixed: 30-day `prune_old_artifacts()` keeps emailed baselines and newest snapshots |
 | Debug code (ipdb) in production | Intentional for rapid debugging |
 
 ---

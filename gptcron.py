@@ -36,6 +36,7 @@ MIN_SCORE = 7
 PERMANENT_ERROR_RETRY_SECONDS = 86400
 UNEXPECTED_ERROR_RETRY_SECONDS = 3600
 ERROR_EMAIL_COOLDOWN_SECONDS = 86400
+ARTIFACT_RETENTION_DAYS = 30
 JOB_ERROR_KEYS = ("last_error_at", "last_error_kind", "last_error_message", "last_error_notified_at")
 CRON_LOCK_FILE = '.gptcron.lock'
 
@@ -1120,6 +1121,53 @@ def get_last_file(name):
         return last_file, snapshot_time.timestamp()
     return None, None
 
+def prune_old_artifacts(keep_days=ARTIFACT_RETENTION_DAYS, now=None):
+    cutoff = (time.time() if now is None else now) - keep_days * 86400
+    metadata = load_metadata()
+    protected = set()
+    for entry in metadata.values():
+        if isinstance(entry, dict):
+            last_path = entry.get("last_emailed_version")
+            if isinstance(last_path, str) and last_path:
+                protected.add(os.path.abspath(last_path))
+
+    removed_responses = 0
+    if os.path.isdir("openai_responses"):
+        with os.scandir("openai_responses") as entries:
+            for entry in entries:
+                if entry.is_file(follow_symlinks=False) and entry.stat(follow_symlinks=False).st_mtime < cutoff:
+                    os.remove(entry.path)
+                    removed_responses += 1
+
+    removed_snapshots = 0
+    if os.path.isdir("data"):
+        with os.scandir("data") as job_dirs:
+            for job_dir in job_dirs:
+                if not job_dir.is_dir(follow_symlinks=False):
+                    continue
+                job_protected = set(protected)
+                latest_snapshot, _ = get_last_file(job_dir.name)
+                if latest_snapshot:
+                    job_protected.add(os.path.abspath(latest_snapshot))
+                with os.scandir(job_dir.path) as entries:
+                    files = [e for e in entries if e.is_file(follow_symlinks=False)]
+                if files:
+                    newest_file = max(files, key=lambda e: (e.stat(follow_symlinks=False).st_mtime, e.name))
+                    job_protected.add(os.path.abspath(newest_file.path))
+                for entry in files:
+                    if os.path.abspath(entry.path) in job_protected:
+                        continue
+                    if entry.stat(follow_symlinks=False).st_mtime < cutoff:
+                        os.remove(entry.path)
+                        removed_snapshots += 1
+
+    if removed_responses or removed_snapshots:
+        log_message(
+            f"Pruned old artifacts: {removed_responses} LLM response(s), "
+            f"{removed_snapshots} snapshot(s) older than {keep_days} days"
+        )
+    return removed_responses, removed_snapshots
+
 
 #returns changed / new lines, and all text subsequently.
 def compare_files(html1, html2):
@@ -1669,6 +1717,8 @@ def run_cron_checks(force=False):
             mark_job_errors_notified([err['job_name'] for err in accumulated_errors], now)
         except EmailDeliveryError as e:
             log_message(f"Failed to send batch error notification: {str(e)}")
+
+    prune_old_artifacts(now=now)
 
 
 def search_jobs(query):
