@@ -258,23 +258,26 @@ class JsonAndDiffTests(GptCronTestCase):
 
         self.assertEqual(diff_text, "ADDED: Now available")
 
-    def test_email_diff_highlighting_matches_diff_labels(self):
+    def test_large_diff_is_analyzed_but_omitted_from_alert(self):
+        self.write_config()
         old_file = self.write_snapshot("site", "20260101-00-00-00", "<p>Old</p>")
         new_file = self.write_snapshot("site", "20260102-00-00-00", "<p>New</p>")
+        job = {"name": "site", "url": "https://example.com?a=1&b=2"}
+        diff = "REMOVED: Old\nADDED: New\n" * 10000
+        with patch.object(gptcron, "compare_files", return_value=(diff, "")), \
+             patch.object(gptcron, "summarize_diff", return_value=("<p>Summary</p>", 8, "Changed")) as analyze, \
+             patch.object(gptcron, "send_email") as send:
+            self.assertTrue(gptcron.process_downloaded_job(job, new_file))
 
-        _, body = gptcron.create_email_content(
-            "site",
-            "https://example.com?a=1&b=2",
-            "Changed",
-            "<p>Summary</p>",
-            "REMOVED: Old\nADDED: New",
-            8,
-            new_file,
-            [old_file, new_file]
-        )
-
-        self.assertIn('<span class="diff-removed">REMOVED: Old</span>', body)
-        self.assertIn('<span class="diff-added">ADDED: New</span>', body)
+        self.assertEqual(analyze.call_args.args[0], diff)
+        send.assert_called_once()
+        _, subject, body, _ = send.call_args.args
+        self.assertIn("Score: 8 | Changed", subject)
+        self.assertIn("<p>Summary</p>", body)
+        self.assertNotIn("REMOVED:", body)
+        self.assertNotIn("ADDED:", body)
+        self.assertNotIn("Diff:", body)
+        self.assertLess(len(body), 5000)
         self.assertIn("with previous version", body)
         self.assertIn("a=1&amp;b=2", body)
 

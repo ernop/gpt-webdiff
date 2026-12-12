@@ -87,7 +87,7 @@ You will then output your evaluation of the change and its score following the f
     }
 
 Rules:
-* you must be specific
+* Be specific. Summarize meaningful changes without reproducing the raw diff or listing reordered items.
 * the summary section must use HTML output and bullet points, headers. Deliver very compact information, dense, full of details.
 
 """
@@ -95,52 +95,36 @@ Rules:
 email_body_template="""<html>
 <head>
     <style>
-        body {{
+        body {
             font-family: Arial, sans-serif;
             line-height: 1.6;
             color: #333;
             max-width: 800px;
             margin: 0 auto;
             padding: 20px;
-        }}
-        h1, h2, h3 {{
+        }
+        h1, h2, h3 {
             margin: 10px 0;
             padding: 0;
-        }}
-        .content-block {{
+        }
+        .content-block {
             margin: 15px 0;
             padding: 10px;
             background-color: #f9f9f9;
             border-radius: 5px;
-        }}
-        .job-details b {{
+        }
+        .job-details b {
             display: inline-block;
             width: 100px;
-        }}
-        .diff {{
-            font-family: monospace;
-            white-space: pre-wrap;
-            background: #f4f4f4;
-            padding: 10px;
-            border-radius: 5px;
-            overflow-x: auto;
-        }}
-        .diff-added {{
-            background-color: #e6ffed;
-            color: #24292e;
-        }}
-        .diff-removed {{
-            background-color: #ffeef0;
-            color: #24292e;
-        }}
-        .comparison-list {{
+        }
+        .comparison-list {
             list-style-type: none;
             padding-left: 0;
-        }}
-        img {{
+        }
+        img {
             max-width: 100%;
             height: auto;
-        }}
+        }
     </style>
 </head>
 <body>
@@ -158,12 +142,6 @@ email_body_template="""<html>
     <div class="content-block">
         <h2>Comparison Information:</h2>
         [[comparison_info]]
-    </div>
-    <div class="content-block">
-        <h2>Diff:</h2>
-        <div class="diff">
-[[diff_text]]
-        </div>
     </div>
 </body>
 </html>
@@ -896,19 +874,7 @@ def save_email_to_disk(job_name, subject, body):
 
 
 
-def create_email_content(job_name, url, brief_summary, summary, diff_text, score, current_file, compared_files):
-    def format_diff(diff):
-        formatted = ""
-        for line in diff.split('\n'):
-            if line.startswith('ADDED:'):
-                formatted += f'<span class="diff-added">{line}</span>\n'
-            elif line.startswith('REMOVED:'):
-                formatted += f'<span class="diff-removed">{line}</span>\n'
-            else:
-                formatted += line + '\n'
-        return formatted
-
-    escaped_diff_text = format_diff(html.escape(diff_text))
+def create_email_content(job_name, url, brief_summary, summary, score, current_file, compared_files):
     formatted_summary = summary.replace('\n', '<br>')
     subject = f"gpt-diff | {job_name} | Score: {score} | {brief_summary}"
 
@@ -928,7 +894,6 @@ def create_email_content(job_name, url, brief_summary, summary, diff_text, score
     body = email_body_template.replace("[[job_name]]", html.escape(job_name))
     body = body.replace("[[url]]", html.escape(url, quote=True))
     body = body.replace("[[summary]]", formatted_summary)
-    body = body.replace("[[diff_text]]", escaped_diff_text)
     body = body.replace("[[brief_summary]]", html.escape(brief_summary))
     body = body.replace("[[comparison_info]]", comparison_info)
 
@@ -1404,7 +1369,7 @@ def process_downloaded_job(job, latest_file):
         return False
 
     subject, body = create_email_content(
-        job["name"], url, brief_summary, summary, diff_text, score,
+        job["name"], url, brief_summary, summary, score,
         latest_file, [last_emailed_version, latest_file]
     )
     send_email(job["name"], subject, body, load_config()['to_email'])

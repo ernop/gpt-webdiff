@@ -2,14 +2,14 @@
 
 **Never miss important changes on the websites you care about.**
 
-GPT-WebDiff is an AI-powered web monitoring tool that watches websites for you and sends intelligent email summaries when significant changes occur. Unlike traditional change detection tools that just show raw diffs, GPT-WebDiff uses advanced AI (Claude 4.5 or GPT-4o) to understand what changed and why it matters.
+GPT-WebDiff is an AI-powered web monitoring tool that watches websites for you and sends intelligent email summaries when significant changes occur. Unlike traditional change detection tools that just show raw diffs, GPT-WebDiff uses advanced AI (Claude Fable 5 or GPT-4o) to understand what changed and why it matters.
 
 ---
 
 ## 🌟 Key Features
 
 ### Smart Change Detection
-- **AI-Powered Analysis**: Claude 4.5 reads changes and explains what they mean in plain English
+- **AI-Powered Analysis**: Claude Fable 5 reads changes and explains what they mean in plain English
 - **Intelligent Scoring**: Changes are scored 0-10 based on significance, so you only get notified about what matters
 - **Context-Aware**: The AI understands the context of each website (news site vs coffee shop vs company page)
 
@@ -22,7 +22,7 @@ GPT-WebDiff is an AI-powered web monitoring tool that watches websites for you a
 - HTML-formatted email summaries with change highlights
 - Detailed analysis of what changed, what was added, and what was removed
 - Comparison information showing date ranges
-- Visual diff highlighting
+- Source link and comparison dates, without the raw diff
 
 ### Wikipedia vs Grokipedia Comparison (NEW!)
 - Compare any topic between Wikipedia and Grokipedia
@@ -60,7 +60,7 @@ Edit `config.json`:
     "password": "your-gmail-app-password",
     "anthropic_api_key": "sk-ant-your-key-here",
     "openai_api_key": "",
-    "default_model": "claude-sonnet-4-5",
+    "default_model": "claude-fable-5",
     "fallback_model": "gpt-4o"
 }
 ```
@@ -174,7 +174,7 @@ This checks every 15 minutes and runs any jobs that are due.
 
 1. **Download**: GPT-WebDiff downloads the webpage at your specified frequency
 2. **Compare**: It compares the new version with the previous version
-3. **Analyze**: Claude 4.5 (or GPT-4o) reads the differences and creates a summary
+3. **Analyze**: Claude Fable 5 (or GPT-4o) reads the differences and creates a summary
 4. **Score**: The AI assigns a significance score (0-10)
 5. **Notify**: If the score is ≥7, you get an email with a detailed summary
 
@@ -192,8 +192,8 @@ Added: New article about...
 Removed: Old article about...
 Modified: Updated headline from X to Y...
 
-=== Full Diff ===
-[Technical diff for reference]
+=== Comparison ===
+[Current and previous snapshot dates]
 ```
 
 ---
@@ -202,28 +202,19 @@ Modified: Updated headline from X to Y...
 
 GPT-WebDiff supports both Claude (Anthropic) and OpenAI models:
 
-### Default: Claude Sonnet 4.5
-- More reliable and accurate
-- Better at understanding context
-- Produces higher quality summaries
-- Recommended for best results
-
-### Fallback: GPT-4o
-- Automatically used if Claude fails
-- Also produces excellent results
-- Good for compatibility
+The code defaults to Claude Fable 5 with GPT-4o as fallback. Explicit model settings in config.json take precedence.
 
 ### Configurable
 You can change the default model in `config.json`:
 ```json
 {
-    "default_model": "claude-sonnet-4-5",
+    "default_model": "claude-fable-5",
     "fallback_model": "gpt-4o"
 }
 ```
 
 Supported models:
-- `claude-sonnet-4-5` (recommended)
+- `claude-fable-5` (recommended)
 - `claude-opus-4`
 - `gpt-4o`
 - `gpt-4-turbo`
@@ -382,4 +373,4 @@ That's it! You'll get intelligent email alerts whenever Hacker News has signific
 
 ---
 
-**Built with ❤️ using Claude 4.5 and GPT-4o**
+**Built with ❤️ using Claude Fable 5 and GPT-4o**
